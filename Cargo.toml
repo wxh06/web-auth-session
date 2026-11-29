@@ -2,7 +2,20 @@
 name = "web-auth-session"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.89"
 description = "Open a URL in the system browser and capture its redirect to a custom URL scheme, like Apple's ASWebAuthenticationSession"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+thiserror = "2.0.21"
+url = "2.5.9"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Exact pin: frust breaks its API within a minor series. 0.6.7 renamed
+# `AuthSessionRequest::callback_scheme` to `callback` and made the struct
+# `#[non_exhaustive]`, so a caret range would let a downstream `cargo update`
+# break this crate.
+frust-auth-session = "=0.6.7"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSEvent", "NSRunningApplication", "NSGraphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSDate", "NSGeometry", "NSObjCRuntime", "NSRunLoop", "NSString"] }

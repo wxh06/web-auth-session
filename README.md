@@ -1,0 +1,50 @@
+# web-auth-session
+
+Open a URL in the user's browser and get back the first redirect to a
+custom URL scheme: a cross-platform take on Apple's
+[`ASWebAuthenticationSession`](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession).
+
+It is meant for native and command-line apps whose identity provider only
+accepts a custom-scheme redirect, such as `msauth://…`. The sign-in happens
+in the user's own browser, so existing sessions, saved passwords and
+passkeys keep working.
+
+The crate does not speak OAuth. PKCE, `state` and the token exchange stay
+with the caller.
+
+## Usage
+
+```rust,no_run
+use std::time::Duration;
+use web_auth_session::WebAuthSession;
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let url = "https://login.example.com/authorize?client_id=…&redirect_uri=myapp://callback".parse()?;
+    let callback = WebAuthSession::new(url, "myapp")
+        .timeout(Duration::from_secs(300))
+        .start()?;
+    // e.g. myapp://callback?code=…&state=…
+    Ok(())
+}
+```
+
+To try it:
+
+```sh
+cargo run --example authenticate -- '<url>' <scheme> [timeout-secs]
+```
+
+## Platform support
+
+Supported on macOS. On every other platform, for now including Linux and
+Windows, [`start`](WebAuthSession::start) returns
+[`Error::Unsupported`](Error::Unsupported).
+
+### macOS
+
+- Call [`start`](WebAuthSession::start) on the main thread. It runs the
+  AppKit event loop while it waits.
+- The system asks the user to allow the sign-in, then opens it in the
+  default browser if that browser supports authentication sessions.
+- The sign-in window may open on another Space, so users may need a hint
+  that a sign-in page is waiting for them in the browser.
