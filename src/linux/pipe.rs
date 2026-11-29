@@ -19,8 +19,8 @@ use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
 use rustix::io::Errno;
 use url::Url;
 
-use super::platform;
 use crate::Error;
+use crate::common::{matching_url, platform, remaining, remove_stale_dir};
 
 /// The script writes to this name.
 const PIPE: &str = "callback";
@@ -33,14 +33,9 @@ pub(super) struct CallbackPipe {
 }
 
 impl CallbackPipe {
-    /// Create `dir`, readable only by this user. One that a killed session
-    /// left behind is replaced: the caller holds the lock that keeps any
-    /// other session out of it.
+    /// Create `dir`, readable only by this user.
     pub(super) fn create(dir: &Path) -> io::Result<Self> {
-        match fs::remove_dir_all(dir) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
+        remove_stale_dir(dir)?;
         fs::create_dir_all(dir.parent().expect("the pipe directory has a parent"))?;
         DirBuilder::new().mode(0o700).create(dir)?;
         let dir = dir.to_owned();
@@ -79,24 +74,16 @@ impl CallbackPipe {
             }
             while let Some(end) = pending.iter().position(|&byte| byte == b'\n') {
                 let line: Vec<u8> = pending.drain(..=end).collect();
-                if let Some(url) = matching_url(&line[..end], scheme) {
+                let text = std::str::from_utf8(&line[..end]).ok();
+                if let Some(url) = text.and_then(|text| matching_url(text, scheme)) {
                     return Ok(url);
                 }
             }
 
-            let timeout = match deadline {
-                None => None,
-                Some(deadline) => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(Error::TimedOut);
-                    }
-                    Some(
-                        Timespec::try_from(remaining)
-                            .expect("the time between two instants fits in a timespec"),
-                    )
-                }
-            };
+            let timeout = remaining(deadline)?.map(|remaining| {
+                Timespec::try_from(remaining)
+                    .expect("the time between two instants fits in a timespec")
+            });
             let mut fds = [PollFd::new(&self.pipe, PollFlags::IN)];
             match poll(&mut fds, timeout.as_ref()) {
                 Ok(_) | Err(Errno::INTR) => {}
@@ -112,20 +99,16 @@ impl Drop for CallbackPipe {
     }
 }
 
-fn matching_url(line: &[u8], scheme: &str) -> Option<Url> {
-    let url = Url::parse(std::str::from_utf8(line).ok()?).ok()?;
-    // Parsing lowercases the scheme.
-    (url.scheme() == scheme).then_some(url)
-}
-
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use std::process::Command;
     use std::time::Duration;
 
     use super::*;
 
-    fn deliver(pipe: &CallbackPipe, url: &str) {
+    fn deliver(pipe: &CallbackPipe, url: impl AsRef<OsStr>) {
         let status = Command::new("/bin/sh")
             .arg(pipe.script())
             .arg(url)
@@ -139,19 +122,11 @@ mod tests {
     }
 
     #[test]
-    fn matches_only_the_callback_scheme() {
-        assert!(matching_url(b"myapp://cb?code=1", "myapp").is_some());
-        assert!(matching_url(b"MyApp://cb", "myapp").is_some());
-        assert!(matching_url(b"other://cb", "myapp").is_none());
-        assert!(matching_url(b"not a url", "myapp").is_none());
-        assert!(matching_url(b"\xff", "myapp").is_none());
-    }
-
-    #[test]
     fn the_script_delivers_through_the_pipe() {
         let parent = tempfile::tempdir().unwrap();
         let pipe = CallbackPipe::create(&parent.path().join("pipe")).unwrap();
         deliver(&pipe, "other://ignored");
+        deliver(&pipe, OsStr::from_bytes(b"\xff"));
         deliver(&pipe, "myapp://cb?code=1&state=a b");
         assert_eq!(
             pipe.wait("myapp", soon()).unwrap().as_str(),

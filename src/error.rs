@@ -17,7 +17,7 @@ pub enum Error {
     #[error("the authentication session must be started on the main thread")]
     NotMainThread,
     /// Another session is still running: on macOS, any in this process; on
-    /// Linux, one for the same callback scheme.
+    /// Linux and Windows, one for the same callback scheme.
     #[error("another authentication session is already running")]
     Busy,
     /// The URL is not an absolute `https` URL, or the callback scheme is not

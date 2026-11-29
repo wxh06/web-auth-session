@@ -15,13 +15,14 @@
 
 mod pipe;
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use atomic_write_file::AtomicWriteFile;
 use url::Url;
 
+use crate::common::{NAME, handler_name, lock, platform};
 use crate::{Error, WebAuthSession};
 use pipe::CallbackPipe;
 
@@ -36,13 +37,6 @@ pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
 
     webbrowser::open(session.url.as_str()).map_err(platform("opening the browser"))?;
     pipe.wait(scheme, session.deadline())
-}
-
-/// Names the desktop entries, directories and lock files this crate owns.
-const NAME: &str = env!("CARGO_PKG_NAME");
-
-fn platform<E: std::fmt::Display>(context: &'static str) -> impl FnOnce(E) -> Error {
-    move |error| Error::Platform(format!("{context}: {error}"))
 }
 
 struct Paths {
@@ -78,25 +72,6 @@ impl Paths {
             lock: private.join(format!("{scheme}.lock")),
             pipe_dir: private.join(scheme),
         })
-    }
-}
-
-/// The scheme's lock, held until the returned file is dropped or the process
-/// exits, however it exits.
-fn lock(path: &Path) -> Result<File, Error> {
-    let open = || {
-        fs::create_dir_all(path.parent().expect("the lock has a parent"))?;
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-    };
-    let file = open().map_err(platform("opening the session lock file"))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::Busy),
-        Err(TryLockError::Error(error)) => Err(platform("acquiring the session lock")(error)),
     }
 }
 
@@ -169,16 +144,6 @@ fn write_atomically(path: &Path, content: &str) -> io::Result<()> {
     let mut file = AtomicWriteFile::open(&target)?;
     file.write_all(content.as_bytes())?;
     file.commit()
-}
-
-/// The name a browser may show when asking whether to open the handler: the
-/// calling program's.
-fn handler_name() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.file_name()?.to_str().map(str::to_owned))
-        .filter(|name| !name.chars().any(char::is_control))
-        .unwrap_or_else(|| NAME.to_owned())
 }
 
 /// `None` if the script's path would need quoting in `Exec`.

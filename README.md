@@ -36,8 +36,8 @@ cargo run --example authenticate -- '<url>' <scheme> [timeout-secs]
 
 ## Platform support
 
-Supported on macOS and Linux. On every other platform, for now including
-Windows, [`start`](WebAuthSession::start) returns
+Supported on macOS, Linux and Windows. On every other platform,
+[`start`](WebAuthSession::start) returns
 [`Error::Unsupported`](Error::Unsupported).
 
 ### macOS
@@ -66,3 +66,20 @@ Windows, [`start`](WebAuthSession::start) returns
 
 Tested on GNOME and KDE Plasma, with Chromium and Firefox, including their
 snap packages.
+
+### Windows
+
+- A handler for the scheme is registered for the user only while
+  [`start`](WebAuthSession::start) runs. One that another app registered
+  for the user is set aside and put back afterwards. If the process is
+  killed first, the next session for the scheme puts it back.
+- The handler is a script that Windows Script Host runs without showing a
+  window. Where Windows Script Host is disabled,
+  [`start`](WebAuthSession::start) fails with
+  [`Error::Platform`](Error::Platform).
+- If the user picked another app for the scheme in Windows Settings, that
+  app gets the callback instead.
+- Browsers ask before opening it, naming the calling program. A closed
+  browser tab cannot be detected, so set a timeout.
+- Only one session per scheme can run at a time. Another one gets
+  [`Error::Busy`](Error::Busy).

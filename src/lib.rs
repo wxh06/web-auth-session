@@ -3,11 +3,15 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "linux", windows))]
+mod common;
 mod error;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(windows)]
+mod windows;
 
 pub use error::Error;
 pub use url::Url;
@@ -71,13 +75,18 @@ impl WebAuthSession {
         return macos::start(self);
         #[cfg(target_os = "linux")]
         return linux::start(self);
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        #[cfg(windows)]
+        return windows::start(self);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
         return Err(Error::Unsupported);
     }
 
     /// When the timeout runs out; `None` for no timeout, or one too long to
     /// represent.
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    #[cfg_attr(
+        not(any(target_os = "macos", target_os = "linux", windows)),
+        allow(dead_code)
+    )]
     fn deadline(&self) -> Option<Instant> {
         Instant::now().checked_add(self.timeout?)
     }
@@ -159,9 +168,9 @@ mod tests {
         ));
     }
 
-    // On Linux a valid request really registers a handler and opens a
-    // browser, so that platform is covered by `tests/roundtrip.rs` instead.
-    #[cfg(not(target_os = "linux"))]
+    // On Linux and Windows a valid request really registers a handler and
+    // opens a browser, so those are covered by their backends' own tests.
+    #[cfg(not(any(target_os = "linux", windows)))]
     #[test]
     fn start_fails_fast_without_presenting_anything() {
         let url = Url::parse("https://idp.example/authorize").unwrap();
