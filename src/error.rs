@@ -6,7 +6,8 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The user dismissed the browser window or declined to continue.
+    /// macOS only: the user dismissed the browser window or declined to
+    /// continue.
     #[error("the user cancelled the authentication session")]
     Cancelled,
     /// No callback arrived within the configured timeout.
@@ -15,7 +16,8 @@ pub enum Error {
     /// macOS only: the session was started off the main thread.
     #[error("the authentication session must be started on the main thread")]
     NotMainThread,
-    /// Another session in this process is still running.
+    /// Another session is still running: on macOS, any in this process; on
+    /// Linux, one for the same callback scheme.
     #[error("another authentication session is already running")]
     Busy,
     /// The URL is not an absolute `https` URL, or the callback scheme is not

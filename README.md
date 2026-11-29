@@ -36,7 +36,7 @@ cargo run --example authenticate -- '<url>' <scheme> [timeout-secs]
 
 ## Platform support
 
-Supported on macOS. On every other platform, for now including Linux and
+Supported on macOS and Linux. On every other platform, for now including
 Windows, [`start`](WebAuthSession::start) returns
 [`Error::Unsupported`](Error::Unsupported).
 
@@ -48,3 +48,21 @@ Windows, [`start`](WebAuthSession::start) returns
   default browser if that browser supports authentication sessions.
 - The sign-in window may open on another Space, so users may need a hint
   that a sign-in page is waiting for them in the browser.
+
+### Linux
+
+- A handler for the scheme exists only while
+  [`start`](WebAuthSession::start) runs. Its entry stays in
+  `mimeapps.list`, where it is skipped once the handler is gone. If the
+  process is killed first, the next session for the scheme removes it.
+- Browsers ask before opening it, and if another app also handles the
+  scheme, the desktop may offer a choice, with this one preselected.
+  Chromium may refuse when nothing in the redirect chain was a user
+  action. Sign-in pages that require a click, such as Entra with
+  `prompt=select_account`, are the reliable case.
+- A closed browser tab cannot be detected, so set a timeout.
+- Only one session per scheme can run at a time. Another one gets
+  [`Error::Busy`](Error::Busy).
+
+Tested on GNOME and KDE Plasma, with Chromium and Firefox, including their
+snap packages.

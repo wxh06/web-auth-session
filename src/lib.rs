@@ -4,6 +4,8 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 mod error;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 
@@ -36,15 +38,19 @@ impl WebAuthSession {
 
     /// Use a private browser session that neither sees nor keeps the
     /// browser's cookies. Defaults to `false`, which shares the user's
-    /// existing sign-in.
+    /// existing sign-in. Only macOS honours it.
     pub fn prefers_ephemeral_web_browser_session(mut self, ephemeral: bool) -> Self {
         self.ephemeral = ephemeral;
         self
     }
 
-    /// Give up with [`Error::TimedOut`] after `timeout`, closing the browser
-    /// window. By default the session waits until the user finishes or
+    /// Give up with [`Error::TimedOut`] after `timeout`. By default the
+    /// session waits until the user finishes or, where that can be detected,
     /// cancels.
+    ///
+    /// On macOS the browser window is closed. Elsewhere it stays open, and a
+    /// callback arriving later goes to whatever handled the scheme before, if
+    /// anything.
     ///
     /// On macOS the system first asks whether the app may use the site to
     /// sign in. That prompt belongs to a system process and survives the
@@ -63,13 +69,15 @@ impl WebAuthSession {
         }
         #[cfg(target_os = "macos")]
         return macos::start(self);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        return linux::start(self);
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         return Err(Error::Unsupported);
     }
 
     /// When the timeout runs out; `None` for no timeout, or one too long to
     /// represent.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     fn deadline(&self) -> Option<Instant> {
         Instant::now().checked_add(self.timeout?)
     }
@@ -151,12 +159,15 @@ mod tests {
         ));
     }
 
+    // On Linux a valid request really registers a handler and opens a
+    // browser, so that platform is covered by `tests/roundtrip.rs` instead.
+    #[cfg(not(target_os = "linux"))]
     #[test]
-    fn start_off_main_thread_fails_fast() {
-        // The test harness runs each test on a worker thread, never the main
-        // one, so this exercises the guard rather than presenting any UI.
+    fn start_fails_fast_without_presenting_anything() {
         let url = Url::parse("https://idp.example/authorize").unwrap();
         let result = WebAuthSession::new(url, "myapp").start();
+        // The test harness runs each test on a worker thread, never the main
+        // one, so this exercises the guard rather than presenting any UI.
         #[cfg(target_os = "macos")]
         assert!(matches!(result, Err(Error::NotMainThread)), "{result:?}");
         #[cfg(not(target_os = "macos"))]
