@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      # tests/roundtrip.rs opens the callback through both.
+      - name: Install xdg-utils and gio
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xdg-utils libglib2.0-bin
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      # Each backend is compiled only on its own platform, so are its docs.
+      - run: cargo doc --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo test --locked
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --check
+      - run: shellcheck src/linux/deliver.sh
+
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.89
+        with:
+          targets: x86_64-pc-windows-msvc,aarch64-apple-darwin
+      # Type-checking needs neither the Windows nor the macOS SDK.
+      - run: cargo check --all-targets --locked
+      - run: cargo check --all-targets --locked --target x86_64-pc-windows-msvc
+      - run: cargo check --all-targets --locked --target aarch64-apple-darwin
