@@ -27,6 +27,12 @@ use crate::{Error, WebAuthSession};
 use pipe::CallbackPipe;
 
 pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
+    // With interop, both `webbrowser` and xdg-utils' `xdg-open` hand URLs to
+    // Windows, so the callback would go to Windows' handler for the scheme
+    // and the session would wait for it in vain.
+    if wsl_interop(Path::new(WSL_INTEROP)) {
+        return Err(Error::Unsupported);
+    }
     let scheme = &session.callback_scheme;
     let paths = Paths::for_scheme(scheme)?;
 
@@ -37,6 +43,14 @@ pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
 
     webbrowser::open(session.url.as_str()).map_err(platform("opening the browser"))?;
     pipe.wait(scheme, session.deadline())
+}
+
+/// Present under WSL, and says `enabled` while Windows programs can be run.
+const WSL_INTEROP: &str = "/proc/sys/fs/binfmt_misc/WSLInterop";
+
+/// Whether this is WSL with Windows interop, detected as `webbrowser` does.
+fn wsl_interop(status: &Path) -> bool {
+    fs::read_to_string(status).is_ok_and(|status| status.contains("enabled"))
 }
 
 struct Paths {
@@ -345,6 +359,17 @@ mod tests {
         let fresh = dir.path().join("config/mimeapps.list");
         write_atomically(&fresh, "x").unwrap();
         assert_eq!(fs::read_to_string(&fresh).unwrap(), "x");
+    }
+
+    #[test]
+    fn detects_wsl_interop() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = dir.path().join("WSLInterop");
+        assert!(!wsl_interop(&status));
+        fs::write(&status, "disabled\ninterpreter /init\n").unwrap();
+        assert!(!wsl_interop(&status));
+        fs::write(&status, "enabled\ninterpreter /init\n").unwrap();
+        assert!(wsl_interop(&status));
     }
 
     #[test]

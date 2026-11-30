@@ -24,7 +24,8 @@ pub enum Error {
     /// a valid custom scheme.
     #[error("the URL must be https and the callback scheme a valid custom scheme")]
     InvalidRequest,
-    /// This platform has no backend.
+    /// This platform has no backend. That includes WSL while it can run
+    /// Windows programs: browsers there hand the callback to Windows.
     #[error("authentication sessions are not supported on this platform")]
     Unsupported,
     /// The platform reported a failure.

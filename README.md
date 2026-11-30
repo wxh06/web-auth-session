@@ -63,6 +63,9 @@ Supported on macOS, Linux and Windows. On every other platform,
 - A closed browser tab cannot be detected, so set a timeout.
 - Only one session per scheme can run at a time. Another one gets
   [`Error::Busy`](Error::Busy).
+- Under WSL, browsers hand the callback to Windows, so
+  [`start`](WebAuthSession::start) returns
+  [`Error::Unsupported`](Error::Unsupported) while Windows interop is on.
 
 Tested on GNOME and KDE Plasma, with Chromium and Firefox, including their
 snap packages.
