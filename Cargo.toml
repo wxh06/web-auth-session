@@ -5,6 +5,10 @@ edition = "2024"
 rust-version = "1.89"
 description = "Open a URL in the system browser and capture its redirect to a custom URL scheme, like Apple's ASWebAuthenticationSession"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/wxh06/web-auth-session"
+keywords = ["oauth", "authentication", "browser", "url-scheme", "sso"]
+categories = ["authentication", "os::linux-apis", "os::macos-apis", "os::windows-apis"]
+exclude = [".github"]
 
 [dependencies]
 thiserror = "2.0.21"
