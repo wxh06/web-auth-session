@@ -1,8 +1,8 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Cancels the session it came from, from any thread, and with it any clone
-/// of that session.
+/// Cancels the session it came from, from any thread. A clone of that
+/// session has a handle of its own.
 ///
 /// [`WebAuthSession::start`](crate::WebAuthSession::start) then returns
 /// [`Error::Cancelled`](crate::Error::Cancelled) and cleans up as it does

@@ -21,7 +21,6 @@ pub use url::Url;
 
 /// One authentication session: a URL to open and the scheme whose redirect
 /// ends it.
-#[derive(Clone)]
 pub struct WebAuthSession {
     url: Url,
     callback_scheme: String,
@@ -127,6 +126,20 @@ fn is_valid_scheme(scheme: &str) -> bool {
     starts_alpha && rest_valid && !reserved
 }
 
+/// A clone is a separate session with a [`CancelHandle`] of its own, so a
+/// session kept as a template can be cloned for each attempt.
+impl Clone for WebAuthSession {
+    fn clone(&self) -> Self {
+        Self {
+            url: self.url.clone(),
+            callback_scheme: self.callback_scheme.clone(),
+            ephemeral: self.ephemeral,
+            timeout: self.timeout,
+            cancel: CancelHandle::new(),
+        }
+    }
+}
+
 impl fmt::Debug for WebAuthSession {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The URL can carry provider state, so it is left out.
@@ -189,6 +202,14 @@ mod tests {
         session.cancel_handle().cancel();
         let result = session.start();
         assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    }
+
+    #[test]
+    fn a_clone_is_not_cancelled_with_its_original() {
+        let url = Url::parse("https://idp.example/authorize").unwrap();
+        let session = WebAuthSession::new(url, "myapp");
+        session.cancel_handle().cancel();
+        assert!(!session.clone().cancel.is_cancelled());
     }
 
     // On Linux and Windows a valid request really registers a handler and
