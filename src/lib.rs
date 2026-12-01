@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::{Duration, Instant};
 
+mod cancel;
 #[cfg(any(target_os = "linux", windows))]
 mod common;
 mod error;
@@ -13,6 +14,7 @@ mod macos;
 #[cfg(windows)]
 mod windows;
 
+pub use cancel::CancelHandle;
 pub use error::Error;
 #[doc(no_inline)]
 pub use url::Url;
@@ -25,6 +27,7 @@ pub struct WebAuthSession {
     callback_scheme: String,
     ephemeral: bool,
     timeout: Option<Duration>,
+    cancel: CancelHandle,
 }
 
 impl WebAuthSession {
@@ -38,6 +41,7 @@ impl WebAuthSession {
             callback_scheme: callback_scheme.into().to_ascii_lowercase(),
             ephemeral: false,
             timeout: None,
+            cancel: CancelHandle::new(),
         }
     }
 
@@ -67,10 +71,19 @@ impl WebAuthSession {
         self
     }
 
+    /// A handle to cancel the session with, such as on Ctrl-C, while
+    /// [`start`](Self::start) blocks.
+    pub fn cancel_handle(&self) -> CancelHandle {
+        self.cancel.clone()
+    }
+
     /// Run the session and return the callback URL, blocking until it ends.
     pub fn start(self) -> Result<Url, Error> {
         if self.url.scheme() != "https" || !is_valid_scheme(&self.callback_scheme) {
             return Err(Error::InvalidRequest);
+        }
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
         }
         #[cfg(target_os = "macos")]
         return macos::start(self);
@@ -167,6 +180,15 @@ mod tests {
             session("https://idp.example/", "HTTPS"),
             Err(Error::InvalidRequest)
         ));
+    }
+
+    #[test]
+    fn a_session_cancelled_before_it_starts_presents_nothing() {
+        let url = Url::parse("https://idp.example/authorize").unwrap();
+        let session = WebAuthSession::new(url, "myapp");
+        session.cancel_handle().cancel();
+        let result = session.start();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
     }
 
     // On Linux and Windows a valid request really registers a handler and

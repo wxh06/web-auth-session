@@ -42,7 +42,7 @@ pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
     let _handler = Handler::install(&paths, &pipe)?;
 
     webbrowser::open(session.url.as_str()).map_err(platform("opening the browser"))?;
-    pipe.wait(scheme, session.deadline())
+    pipe.wait(scheme, session.deadline(), &session.cancel)
 }
 
 /// Present under WSL, and says `enabled` while Windows programs can be run.

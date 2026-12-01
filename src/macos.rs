@@ -41,22 +41,24 @@ pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
     let deadline = session.deadline();
     let request = AuthSessionRequest::custom_scheme(session.url.as_str(), session.callback_scheme)
         .ephemeral(session.ephemeral);
-    let (future, cancel) = AuthSession::start_with_cancel(request);
+    let (future, dismiss) = AuthSession::start_with_cancel(request);
     let mut future = pin!(future);
     let waker = Waker::from(Arc::new(PostEvent));
     let mut cx = Context::from_waker(&waker);
+    let _on_cancel = session.cancel.on_cancel(post_event);
 
     let (outcome, timed_out) = loop {
         if let Poll::Ready(outcome) = future.as_mut().poll(&mut cx) {
             break (outcome, false);
         }
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            cancel.cancel();
+        let timed_out = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if timed_out || session.cancel.is_cancelled() {
+            dismiss.cancel();
             // As `Cancelled`, unless the callback got there first.
             let Poll::Ready(outcome) = future.as_mut().poll(&mut cx) else {
                 unreachable!("cancelling resolves the session's future at once");
             };
-            break (outcome, true);
+            break (outcome, timed_out);
         }
         // Recomputed each turn: `NSDate` follows the wall clock, which runs
         // on while the Mac sleeps and `Instant` does not.
@@ -125,24 +127,30 @@ struct PostEvent;
 
 impl Wake for PostEvent {
     fn wake(self: Arc<Self>) {
-        // Apple does not say which thread the completion block runs on.
-        DispatchQueue::main().exec_async(|| {
-            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
-            let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
-                NSEventType::ApplicationDefined,
-                NSPoint::ZERO,
-                NSEventModifierFlags::empty(),
-                0.0,
-                0,
-                None,
-                0,
-                0,
-                0,
-            )
-            .expect("an application-defined event needs nothing that can be missing");
-            NSApplication::sharedApplication(mtm).postEvent_atStart(&event, false);
-        });
+        post_event();
     }
+}
+
+/// Post an event for [`pump`] to return on, from any thread: Apple does not
+/// say which thread the completion block runs on, and a
+/// [`CancelHandle`](crate::CancelHandle) can be used from any.
+fn post_event() {
+    DispatchQueue::main().exec_async(|| {
+        let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+        let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+            NSEventType::ApplicationDefined,
+            NSPoint::ZERO,
+            NSEventModifierFlags::empty(),
+            0.0,
+            0,
+            None,
+            0,
+            0,
+            0,
+        )
+        .expect("an application-defined event needs nothing that can be missing");
+        NSApplication::sharedApplication(mtm).postEvent_atStart(&event, false);
+    });
 }
 
 /// The window `ASWebAuthenticationSession` presents relative to. It is never

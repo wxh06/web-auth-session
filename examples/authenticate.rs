@@ -31,6 +31,8 @@ fn main() -> ExitCode {
     if let Some(timeout) = timeout {
         session = session.timeout(timeout);
     }
+    let cancel = session.cancel_handle();
+    ctrlc::set_handler(move || cancel.cancel()).expect("no other Ctrl-C handler is set");
     match session.start() {
         Ok(callback) => {
             println!("{callback}");

@@ -9,7 +9,7 @@
 //! the system kills it; nothing else is affected.
 
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -19,8 +19,8 @@ use rustix::fs::{CWD, Mode, OFlags, mkfifoat, open};
 use rustix::io::Errno;
 use url::Url;
 
-use crate::Error;
 use crate::common::{matching_url, platform, remaining, remove_stale_dir};
+use crate::{CancelHandle, Error};
 
 /// The script writes to this name.
 const PIPE: &str = "callback";
@@ -60,7 +60,21 @@ impl CallbackPipe {
 
     /// Wait for a URL with `scheme`, given in lower case, ignoring any other
     /// line.
-    pub(super) fn wait(&self, scheme: &str, deadline: Option<Instant>) -> Result<Url, Error> {
+    pub(super) fn wait(
+        &self,
+        scheme: &str,
+        deadline: Option<Instant>,
+        cancel: &CancelHandle,
+    ) -> Result<Url, Error> {
+        let writer = self
+            .pipe
+            .try_clone()
+            .map_err(platform("opening the callback pipe"))?;
+        // An empty line matches no scheme. If the pipe is too full to take
+        // it, what fills it wakes the wait instead.
+        let _on_cancel = cancel.on_cancel(move || {
+            let _ = (&writer).write_all(b"\n");
+        });
         let mut pending = Vec::new();
         let mut chunk = [0; 4096];
         loop {
@@ -78,6 +92,9 @@ impl CallbackPipe {
                 if let Some(url) = text.and_then(|text| matching_url(text, scheme)) {
                     return Ok(url);
                 }
+            }
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
             }
 
             let timeout = remaining(deadline)?.map(|remaining| {
@@ -121,6 +138,10 @@ mod tests {
         Some(Instant::now() + Duration::from_secs(5))
     }
 
+    fn wait(pipe: &CallbackPipe, deadline: Option<Instant>) -> Result<Url, Error> {
+        pipe.wait("myapp", deadline, &CancelHandle::new())
+    }
+
     #[test]
     fn the_script_delivers_through_the_pipe() {
         let parent = tempfile::tempdir().unwrap();
@@ -129,7 +150,7 @@ mod tests {
         deliver(&pipe, OsStr::from_bytes(b"\xff"));
         deliver(&pipe, "myapp://cb?code=1&state=a b");
         assert_eq!(
-            pipe.wait("myapp", soon()).unwrap().as_str(),
+            wait(&pipe, soon()).unwrap().as_str(),
             "myapp://cb?code=1&state=a%20b"
         );
     }
@@ -147,7 +168,7 @@ mod tests {
                 .status()
                 .unwrap()
         });
-        assert_eq!(pipe.wait("myapp", soon()).unwrap().as_str(), "myapp://late");
+        assert_eq!(wait(&pipe, soon()).unwrap().as_str(), "myapp://late");
         assert!(writer.join().unwrap().success());
     }
 
@@ -156,6 +177,21 @@ mod tests {
         let parent = tempfile::tempdir().unwrap();
         let pipe = CallbackPipe::create(&parent.path().join("pipe")).unwrap();
         let deadline = Some(Instant::now() + Duration::from_millis(100));
-        assert!(matches!(pipe.wait("myapp", deadline), Err(Error::TimedOut)));
+        assert!(matches!(wait(&pipe, deadline), Err(Error::TimedOut)));
+    }
+
+    #[test]
+    fn a_cancel_from_another_thread_ends_the_wait() {
+        let parent = tempfile::tempdir().unwrap();
+        let pipe = CallbackPipe::create(&parent.path().join("pipe")).unwrap();
+        let cancel = CancelHandle::new();
+        let canceller = cancel.clone();
+        let thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            canceller.cancel();
+        });
+        let result = pipe.wait("myapp", soon(), &cancel);
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        thread.join().unwrap();
     }
 }

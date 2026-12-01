@@ -18,7 +18,9 @@
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::io::{AsRawHandle, HandleOrNull, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::ptr;
 use std::time::Instant;
 
 use url::Url;
@@ -27,14 +29,16 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW,
     FindNextChangeNotification,
 };
-use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{
+    CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
+};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
 use crate::common::{
     NAME, handler_name, lock, matching_url, platform, remaining, remove_stale_dir,
 };
-use crate::{Error, WebAuthSession};
+use crate::{CancelHandle, Error, WebAuthSession};
 
 pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
     run(&session, |url| webbrowser::open(url.as_str()))
@@ -64,7 +68,7 @@ fn run(session: &WebAuthSession, open: impl FnOnce(&Url) -> io::Result<()>) -> R
         Handler::install(scheme, &command).map_err(platform("registering the handler"))?;
 
     open(&session.url).map_err(platform("opening the browser"))?;
-    inbox.wait(scheme, session.deadline())
+    inbox.wait(scheme, session.deadline(), &session.cancel)
 }
 
 /// Where the lock files and the callback directories go.
@@ -207,7 +211,26 @@ impl Inbox {
     }
 
     /// Wait for a URL with `scheme`, given in lower case, ignoring any other.
-    fn wait(&self, scheme: &str, deadline: Option<Instant>) -> Result<Url, Error> {
+    fn wait(
+        &self,
+        scheme: &str,
+        deadline: Option<Instant>,
+        cancel: &CancelHandle,
+    ) -> Result<Url, Error> {
+        // SAFETY: an unnamed manual-reset event, initially unset, with
+        // default security.
+        let raw = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
+        // SAFETY: `raw` is null or a new handle that nothing else owns.
+        let cancelled = OwnedHandle::try_from(unsafe { HandleOrNull::from_raw_handle(raw) })
+            .map_err(|_| platform("waiting for the callback")(io::Error::last_os_error()))?;
+        let signal = cancelled
+            .try_clone()
+            .map_err(platform("waiting for the callback"))?;
+        let _on_cancel = cancel.on_cancel(move || {
+            // SAFETY: `signal` is an open event handle.
+            unsafe { SetEvent(signal.as_raw_handle()) };
+        });
+        let handles = [self.changes, cancelled.as_raw_handle()];
         loop {
             // The handle was created with the directory, and is rearmed
             // below before the directory is read again, so no delivery can
@@ -218,6 +241,9 @@ impl Inbox {
             {
                 return Ok(url);
             }
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let timeout = match remaining(deadline)? {
                 None => INFINITE,
                 // Rounded up, so the wait does not end just short of the
@@ -227,15 +253,14 @@ impl Inbox {
                     .unwrap_or(INFINITE)
                     .min(INFINITE - 1),
             };
-            // SAFETY: `changes` stays open until `self` is dropped.
-            let woken = unsafe { WaitForSingleObject(self.changes, timeout) };
-            if woken != WAIT_OBJECT_0 && woken != WAIT_TIMEOUT {
-                return Err(platform("waiting for the callback")(
-                    io::Error::last_os_error(),
-                ));
-            }
-            // SAFETY: as above.
-            if unsafe { FindNextChangeNotification(self.changes) } == 0 {
+            // SAFETY: both handles stay open until this function returns.
+            let ok = match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, timeout) } {
+                // SAFETY: as above.
+                WAIT_OBJECT_0 => (unsafe { FindNextChangeNotification(self.changes) }) != 0,
+                // Cancelled or timed out: the checks above end the loop.
+                woken => woken == WAIT_OBJECT_0 + 1 || woken == WAIT_TIMEOUT,
+            };
+            if !ok {
                 return Err(platform("waiting for the callback")(
                     io::Error::last_os_error(),
                 ));
@@ -357,6 +382,24 @@ mod tests {
         let scheme = "webauthtest-times-out";
         let result = run(&session(scheme, Duration::from_millis(300)), |_| Ok(()));
         assert!(matches!(result, Err(Error::TimedOut)), "{result:?}");
+        assert_finished(scheme);
+    }
+
+    #[test]
+    fn a_cancel_from_another_thread_ends_the_session() {
+        let scheme = "webauthtest-cancel";
+        let session = session(scheme, Duration::from_secs(20));
+        let cancel = session.cancel_handle();
+        let mut canceller = None;
+        let result = run(&session, |_| {
+            canceller = Some(std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                cancel.cancel();
+            }));
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        canceller.unwrap().join().unwrap();
         assert_finished(scheme);
     }
 

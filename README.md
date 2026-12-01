@@ -28,6 +28,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+To end a session early, such as on Ctrl-C, call
+[`cancel`](CancelHandle::cancel) on its
+[`cancel_handle`](WebAuthSession::cancel_handle) from another thread.
+[`start`](WebAuthSession::start) then cleans up and returns
+[`Error::Cancelled`](Error::Cancelled).
+
 To try it:
 
 ```sh

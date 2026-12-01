@@ -6,9 +6,10 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// macOS only: the user dismissed the browser window or declined to
-    /// continue.
-    #[error("the user cancelled the authentication session")]
+    /// The session was cancelled through its
+    /// [`CancelHandle`](crate::CancelHandle), or, on macOS, the user
+    /// dismissed the browser window or declined to continue.
+    #[error("the authentication session was cancelled")]
     Cancelled,
     /// No callback arrived within the configured timeout.
     #[error("timed out waiting for the callback")]
