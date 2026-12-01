@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "web-auth-session"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "atomic-write-file",
  "ctrlc",
