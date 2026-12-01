@@ -8,20 +8,26 @@
 //! scheme if this one is killed.
 //!
 //! The script writes the URL into a new file in a directory private to the
-//! session, which the session polls. `wscript.exe` opens no console window,
-//! so nothing flashes when the browser launches it, and the caller's own
-//! executable stays out of the registration.
+//! session, and the session waits for the directory to change. `wscript.exe`
+//! opens no console window, so nothing flashes when the browser launches it,
+//! and the caller's own executable stays out of the registration.
 //!
 //! A lock file per scheme keeps the key and the directory to one session at
 //! a time; a second session gets [`Error::Busy`].
 
 use std::fs;
 use std::io::{self, ErrorKind};
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use url::Url;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification,
+};
+use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
@@ -170,12 +176,12 @@ const SCRIPT_BODY: &str = include_str!("windows/deliver.js");
 /// The extension the script gives a delivered URL's file once it is
 /// complete.
 const DELIVERED: &str = "url";
-/// Prompt enough for a person waiting on a sign-in, and costs nothing.
-const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The directory the script delivers into, removed on drop.
 struct Inbox {
     dir: PathBuf,
+    /// Signalled when a file in `dir` is created, renamed or deleted.
+    changes: HANDLE,
 }
 
 impl Inbox {
@@ -183,8 +189,16 @@ impl Inbox {
         remove_stale_dir(dir)?;
         fs::create_dir_all(dir)?;
         fs::write(dir.join(SCRIPT), SCRIPT_BODY)?;
+        let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+        // SAFETY: `path` is a NUL-terminated wide string.
+        let changes =
+            unsafe { FindFirstChangeNotificationW(path.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME) };
+        if changes == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
         Ok(Self {
             dir: dir.to_owned(),
+            changes,
         })
     }
 
@@ -195,14 +209,37 @@ impl Inbox {
     /// Wait for a URL with `scheme`, given in lower case, ignoring any other.
     fn wait(&self, scheme: &str, deadline: Option<Instant>) -> Result<Url, Error> {
         loop {
+            // The handle was created with the directory, and is rearmed
+            // below before the directory is read again, so no delivery can
+            // land unseen between a read and a wait.
             if let Some(url) = self
                 .take(scheme)
                 .map_err(platform("reading the callback directory"))?
             {
                 return Ok(url);
             }
-            let pause = remaining(deadline)?.map_or(POLL_INTERVAL, |left| left.min(POLL_INTERVAL));
-            thread::sleep(pause);
+            let timeout = match remaining(deadline)? {
+                None => INFINITE,
+                // Rounded up, so the wait does not end just short of the
+                // deadline; a wait too long for the API is cut short and
+                // resumed.
+                Some(left) => u32::try_from(left.as_millis() + 1)
+                    .unwrap_or(INFINITE)
+                    .min(INFINITE - 1),
+            };
+            // SAFETY: `changes` stays open until `self` is dropped.
+            let woken = unsafe { WaitForSingleObject(self.changes, timeout) };
+            if woken != WAIT_OBJECT_0 && woken != WAIT_TIMEOUT {
+                return Err(platform("waiting for the callback")(
+                    io::Error::last_os_error(),
+                ));
+            }
+            // SAFETY: as above.
+            if unsafe { FindNextChangeNotification(self.changes) } == 0 {
+                return Err(platform("waiting for the callback")(
+                    io::Error::last_os_error(),
+                ));
+            }
         }
     }
 
@@ -228,6 +265,9 @@ impl Inbox {
 
 impl Drop for Inbox {
     fn drop(&mut self) {
+        // Closed first: the handle keeps the directory open.
+        // SAFETY: `changes` is open and is not used again.
+        unsafe { FindCloseChangeNotification(self.changes) };
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
@@ -251,6 +291,7 @@ fn decode(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+    use std::time::Duration;
 
     use super::*;
 
