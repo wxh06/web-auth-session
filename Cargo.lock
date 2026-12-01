@@ -885,6 +885,7 @@ version = "0.1.1"
 dependencies = [
  "atomic-write-file",
  "dirs",
+ "dispatch2",
  "frust-auth-session",
  "objc2",
  "objc2-app-kit",

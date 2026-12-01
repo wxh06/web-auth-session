@@ -4,29 +4,26 @@
 //! frust assumes an app that already runs an AppKit event loop and owns a
 //! window. A command-line process has neither, so this module supplies both
 //! for the length of one session: it launches `NSApplication`, creates an
-//! anchor window, and pumps events while polling frust's future.
+//! anchor window, and pumps events until frust's future completes.
 
 use std::cell::Cell;
 use std::pin::pin;
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
+use dispatch2::DispatchQueue;
 use frust_auth_session::{AuthSession, AuthSessionError, AuthSessionOutcome, AuthSessionRequest};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEventMask, NSWindow,
-    NSWindowStyleMask,
+    NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSEvent, NSEventMask,
+    NSEventModifierFlags, NSEventType, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize};
 use url::Url;
 
 use crate::{Error, WebAuthSession};
-
-/// How long one event-loop turn may wait for an event. frust resolves its
-/// future from a main-queue block, which wakes no event wait, so this also
-/// bounds how late a finished session is noticed.
-const POLL_INTERVAL_SECS: f64 = 0.05;
 
 thread_local! {
     static LAUNCHED: Cell<bool> = const { Cell::new(false) };
@@ -46,26 +43,36 @@ pub(crate) fn start(session: WebAuthSession) -> Result<Url, Error> {
         .ephemeral(session.ephemeral);
     let (future, cancel) = AuthSession::start_with_cancel(request);
     let mut future = pin!(future);
-    let mut cx = Context::from_waker(Waker::noop());
-    let mut timed_out = false;
+    let waker = Waker::from(Arc::new(PostEvent));
+    let mut cx = Context::from_waker(&waker);
 
-    let outcome = loop {
+    let (outcome, timed_out) = loop {
         if let Poll::Ready(outcome) = future.as_mut().poll(&mut cx) {
-            break outcome;
+            break (outcome, false);
         }
-        if !timed_out && deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            // Resolves the future as `Cancelled` straight away; the next poll
-            // picks that up.
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             cancel.cancel();
-            timed_out = true;
-            continue;
+            // As `Cancelled`, unless the callback got there first.
+            let Poll::Ready(outcome) = future.as_mut().poll(&mut cx) else {
+                unreachable!("cancelling resolves the session's future at once");
+            };
+            break (outcome, true);
         }
-        pump(&app, POLL_INTERVAL_SECS);
+        // Recomputed each turn: `NSDate` follows the wall clock, which runs
+        // on while the Mac sleeps and `Instant` does not.
+        let until = deadline.map_or_else(NSDate::distantFuture, |deadline| {
+            NSDate::dateWithTimeIntervalSinceNow(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f64(),
+            )
+        });
+        pump(&app, &until);
     };
     // frust sends `-cancel` and releases the session from main-queue blocks
     // queued after the future resolves. One more turn runs them, so the
     // browser window is gone before the caller moves on.
-    pump(&app, 0.0);
+    pump(&app, &NSDate::now());
 
     match outcome {
         Ok(AuthSessionOutcome::Callback(callback)) => Url::parse(&callback)
@@ -93,22 +100,48 @@ fn launch(app: &NSApplication) {
     }
 }
 
-/// Run one event-loop turn, waiting up to `wait_secs` for an event. This also
+/// Run one event-loop turn, waiting until `until` for an event. This also
 /// drains the main dispatch queue that frust works on.
-fn pump(app: &NSApplication, wait_secs: f64) {
-    let until = NSDate::dateWithTimeIntervalSinceNow(wait_secs);
+fn pump(app: &NSApplication, until: &NSDate) {
     // SAFETY: `NSDefaultRunLoopMode` is a valid mode for the main thread's
     // run loop, and the dequeued event goes straight back to AppKit.
     let event = unsafe {
         app.nextEventMatchingMask_untilDate_inMode_dequeue(
             NSEventMask::Any,
-            Some(&until),
+            Some(until),
             NSDefaultRunLoopMode,
             true,
         )
     };
     if let Some(event) = event {
         app.sendEvent(&event);
+    }
+}
+
+/// Wakes [`pump`] once frust resolves the future. frust does that from the
+/// session's completion block, and running a block posts no event, so the
+/// event wait would otherwise sleep on until its deadline.
+struct PostEvent;
+
+impl Wake for PostEvent {
+    fn wake(self: Arc<Self>) {
+        // Apple does not say which thread the completion block runs on.
+        DispatchQueue::main().exec_async(|| {
+            let mtm = MainThreadMarker::new().expect("the main queue runs on the main thread");
+            let event = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                NSEventType::ApplicationDefined,
+                NSPoint::ZERO,
+                NSEventModifierFlags::empty(),
+                0.0,
+                0,
+                None,
+                0,
+                0,
+                0,
+            )
+            .expect("an application-defined event needs nothing that can be missing");
+            NSApplication::sharedApplication(mtm).postEvent_atStart(&event, false);
+        });
     }
 }
 
