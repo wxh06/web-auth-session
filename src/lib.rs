@@ -14,6 +14,7 @@ mod macos;
 mod windows;
 
 pub use error::Error;
+#[doc(no_inline)]
 pub use url::Url;
 
 /// One authentication session: a URL to open and the scheme whose redirect
